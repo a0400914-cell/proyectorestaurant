@@ -51,10 +51,14 @@ export default function Home() {
         <div className="col-lg-6 text-center">
           <div className="p-3 bg-white shadow-lg rounded-4 border">
             <img 
-              src="/image/Bife de chorizo.PNG" 
+              src="/image/bife_de_chorizo.JPG" 
               alt="Plato destacado Gourmet" 
               className="img-fluid rounded-3" 
               style={{ maxHeight: '380px', width: '100%', objectFit: 'cover' }}
+              onError={(e) => {
+                e.currentTarget.onerror = null;
+                e.currentTarget.src = '/image/ambiente1.jpg';
+              }}
             />
             <div className="mt-3 text-start px-2 d-flex justify-content-between align-items-center">
               <div>

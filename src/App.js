@@ -67,7 +67,7 @@ export default function App() {
                     existingReservations={reservations} 
                     onAddReservation={(newRes) => {
                       setReservations([...reservations, newRes]);
-                      setTables(tables.map(t => t.id === newRes.tableId ? { ...t, status: 'Reservada' } : t));
+                      setTables(tables.map(t => t.id === newRes.tableId ? { ...t, status: 'Ocupada' } : t));
                     }}
                     tables={tables}
                   />
@@ -77,20 +77,40 @@ export default function App() {
               } 
             />
 
-            {/* Ruta del Panel de Administración */}
+            {/* Ruta del Panel de Administración con funciones CRUD integradas */}
             <Route 
               path="/admin" 
               element={
                 user && user.role === 'admin' ? (
                   <AdminPanel 
-                  reservations={reservations} 
-                  tables={tables} 
-                  setTables={setTables} 
-                  onUpdateTableStatus={(idMesa, nuevoEstado) => {
-                  setTables(tables.map(t => t.id === idMesa ? { ...t, status: nuevoEstado } : t));
-                  }}
-                 />
-                 
+                    reservations={reservations} 
+                    tables={tables} 
+                    setTables={setTables} 
+                    onUpdateTableStatus={(idMesa, nuevoEstado) => {
+                      setTables(tables.map(t => t.id === idMesa ? { ...t, status: nuevoEstado } : t));
+                    }}
+                    onUpdateReservation={(idReserva, nuevosDatos) => {
+                      setReservations(reservations.map(res => {
+                        if (res.id === idReserva) {
+                          // Si el admin cambia de mesa a la reserva, liberamos la mesa vieja y ocupamos la nueva
+                          if (nuevosDatos.tableId && nuevosDatos.tableId !== res.tableId) {
+                            setTables(tables.map(t => {
+                              if (t.id === res.tableId) return { ...t, status: 'Disponible' };
+                              if (t.id === nuevosDatos.tableId) return { ...t, status: 'Ocupada' };
+                              return t;
+                            }));
+                          }
+                          return { ...res, ...nuevosDatos };
+                        }
+                        return res;
+                      }));
+                    }}
+                    onDeleteReservation={(idReserva, mesaId) => {
+                      // Elimina la reserva y libera la mesa poniéndola como Disponible
+                      setReservations(reservations.filter(res => res.id !== idReserva));
+                      setTables(tables.map(t => t.id === mesaId ? { ...t, status: 'Disponible' } : t));
+                    }}
+                  />
                 ) : (
                   <Navigate to="/" replace />
                 )
@@ -99,7 +119,7 @@ export default function App() {
           </Routes>
         </div>
 
-        {/* Pie de Página (Footer) integrado correctamente */}
+        {/* Pie de Página (Footer) */}
         <footer className="bg-dark text-white text-center py-4 mt-auto border-top border-secondary">
           <div className="container">
             <p className="mb-1 fw-bold text-warning">Restaurante Sabor & Estilo</p>
