@@ -1,21 +1,25 @@
 import React, { useEffect, useState } from 'react';
 import PaymentSection from './PaymentSection';
 
-const API_MESAS = 'http://localhost/idatrestaurant2025/public/api/mesas';
-const API_PLATOS = 'http://localhost/idatrestaurant2025/public/api/platos';
-const API_HORARIOS = 'http://localhost/idatrestaurant2025/public/api/horarios';
-const API_RESERVAS = 'http://localhost/idatrestaurant2025/public/api/reservas';
-const API_CLIENTES = 'http://localhost/idatrestaurant2025/public/api/clientes';
+const API_BASE =
+  (typeof import.meta !== 'undefined' && import.meta.env?.VITE_API_URL) ||
+  'http://localhost/idatrestaurant2025/public/api';
+
+const API_MESAS = `${API_BASE}/mesas`;
+const API_PLATOS = `${API_BASE}/platos`;
+const API_HORARIOS = `${API_BASE}/horarios`;
+const API_RESERVAS = `${API_BASE}/reservas`;
+const API_CLIENTES = `${API_BASE}/clientes`;
 
 const HORARIO_DEFECTO = {
   apertura: '08:00',
-  cierre: '02:00', // 02:00 AM del día siguiente
+  cierre: '23:59',
   findesemana: 0
 };
 
 const normalizarHora = (valor, fallback) => {
   if (!valor || typeof valor !== 'string') return fallback;
-  return valor.slice(0, 5); // "08:00:00" -> "08:00"
+  return valor.slice(0, 5);
 };
 
 const aMinutos = (horaStr) => {
@@ -24,18 +28,58 @@ const aMinutos = (horaStr) => {
   return h * 60 + m;
 };
 
-// Convierte una hora a línea continua considerando que la madrugada (00:00 - apertura) pertenece al mismo turno nocturno
-const aMinutosTurno = (horaStr, aperturaStr = '08:00') => {
-  const min = aMinutos(horaStr);
-  const minAp = aMinutos(aperturaStr);
-  return min < minAp ? min + 24 * 60 : min;
-};
-
 const deMinutosAHora = (totalMinutos) => {
-  const minutosDia = ((totalMinutos % (24 * 60)) + 24 * 60) % (24 * 60);
+  const minutosDia = Math.max(0, Math.min(totalMinutos, 23 * 60 + 59));
   const hh = String(Math.floor(minutosDia / 60)).padStart(2, '0');
   const mm = String(minutosDia % 60).padStart(2, '0');
   return `${hh}:${mm}`;
+};
+
+const esSabado = (fechaStr) => {
+  if (!fechaStr) return false;
+  const [y, m, d] = fechaStr.split('-').map(Number);
+  return new Date(y, m - 1, d).getDay() === 6;
+};
+
+const calcularHoraSalida = (horaEntrada, horaCierre, horasExtra = 2) => {
+  if (!horaEntrada || !horaEntrada.includes(':')) return '';
+  const inicioMin = aMinutos(horaEntrada);
+  const cierreMin = aMinutos(horaCierre || '23:59');
+  const totalMinutos = inicioMin + horasExtra * 60;
+  return deMinutosAHora(Math.min(totalMinutos, cierreMin));
+};
+
+const calcularMaxHoraEntrada = (horaApertura, horaCierre, duracionHoras = 2) => {
+  const minApertura = aMinutos(horaApertura || '08:00');
+  const maxCierre = aMinutos(horaCierre || '23:59');
+  const margenMinutos = Math.max(duracionHoras, 1) * 60;
+  const limite = Math.max(minApertura, maxCierre - margenMinutos);
+  return deMinutosAHora(limite);
+};
+
+const esReservaVencida = (fechaStr, horaFinStr) => {
+  if (!fechaStr) return false;
+  const ahora = new Date();
+  const hoyLocal = `${ahora.getFullYear()}-${String(ahora.getMonth() + 1).padStart(
+    2,
+    '0'
+  )}-${String(ahora.getDate()).padStart(2, '0')}`;
+
+  if (fechaStr < hoyLocal) return true;
+  if (fechaStr > hoyLocal) return false;
+
+  const horaActualHHMM = `${String(ahora.getHours()).padStart(2, '0')}:${String(
+    ahora.getMinutes()
+  ).padStart(2, '0')}`;
+  return aMinutos(normalizarHora(horaFinStr, '23:59')) <= aMinutos(horaActualHHMM);
+};
+
+const esReservaConfirmadaActiva = (r) => {
+  const estado = Number(r?.estadoreserva ?? 1);
+  if (estado === 0) return false;
+  const fechaStr = String(r?.fechareserva || r?.date || '').slice(0, 10);
+  const horaFinStr = r?.horafin || r?.endTime || r?.horainicio || r?.time;
+  return !esReservaVencida(fechaStr, horaFinStr);
 };
 
 const estadoUsoATexto = (estadoNum) => {
@@ -46,55 +90,23 @@ const estadoUsoATexto = (estadoNum) => {
   return 'Disponible';
 };
 
-const esSabado = (fechaStr) => {
-  if (!fechaStr) return false;
-  const [y, m, d] = fechaStr.split('-').map(Number);
-  return new Date(y, m - 1, d).getDay() === 6;
-};
-
-const calcularHoraSalida = (horaEntrada, horaApertura, horaCierre, horasExtra = 2) => {
-  if (!horaEntrada || !horaEntrada.includes(':')) return '';
-  const inicioCont = aMinutosTurno(horaEntrada, horaApertura || '08:00');
-  const cierreCont = aMinutosTurno(horaCierre || '02:00', horaApertura || '08:00');
-  const totalMinutos = inicioCont + horasExtra * 60;
-  return deMinutosAHora(Math.min(totalMinutos, cierreCont));
-};
-
-// Calcula la última hora de ingreso permitida antes del cierre (02:00 AM del día siguiente)
-const calcularMaxHoraEntrada = (horaApertura, horaCierre, duracionHoras = 2) => {
-  const minApertura = aMinutos(horaApertura || '08:00');
-  const maxCierre = aMinutosTurno(horaCierre || '02:00', horaApertura || '08:00');
-  const margenMinutos = Math.max(duracionHoras, 1) * 60;
-  const limite = Math.max(minApertura, maxCierre - margenMinutos);
-  return deMinutosAHora(limite);
-};
-
-// Busca el cliente en MySQL; si no existe aún, lo crea automáticamente y devuelve su idcliente
+// Busca únicamente clientes ya registrados previamente por el administrador
 const resolverClienteId = async ({ esAdmin, nombreIngresado, user }) => {
-  if (!esAdmin && user?.idcliente && Number(user.idcliente) > 0) {
-    return Number(user.idcliente);
-  }
-  if (!esAdmin && user?.cliente_id && Number(user.cliente_id) > 0) {
-    return Number(user.cliente_id);
+  const idDirecto = user?.idcliente ?? user?.cliente_id ?? user?.id_cliente;
+  if (!esAdmin && idDirecto && Number(idDirecto) > 0) {
+    return Number(idDirecto);
   }
 
   const nombreObjetivo = (
     esAdmin
       ? nombreIngresado
-      : user?.nombres || user?.name || user?.username || 'Cliente Web'
+      : user?.nombres || user?.name || user?.username || ''
   ).trim();
 
-  const dniObjetivo = (esAdmin ? '' : user?.dni || '').trim();
-  const telefonoObjetivo = (
-    esAdmin ? '999999999' : user?.telefono || user?.phone || '999999999'
-  ).trim();
-  const correoObjetivo = (
-    esAdmin
-      ? `${nombreObjetivo.toLowerCase().replace(/[^a-z0-9]/g, '') || 'cliente'}@saboryestilo.com`
-      : user?.correo ||
-        user?.email ||
-        `${nombreObjetivo.toLowerCase().replace(/[^a-z0-9]/g, '') || 'cliente'}@saboryestilo.com`
-  ).trim();
+  const dniObjetivo = String(user?.dni || '').trim();
+  const correoObjetivo = String(user?.correo || user?.email || '')
+    .trim()
+    .toLowerCase();
 
   const resLista = await fetch(API_CLIENTES, {
     headers: { Accept: 'application/json' }
@@ -105,80 +117,42 @@ const resolverClienteId = async ({ esAdmin, nombreIngresado, user }) => {
 
   const clientes = await resLista.json();
   const listaSegura = Array.isArray(clientes) ? clientes : clientes?.data || [];
+  const obtenerIdCliente = (c) => Number(c?.idcliente ?? c?.id ?? 0);
 
-  const nombreNorm = nombreObjetivo.toLowerCase();
-  const correoNorm = correoObjetivo.toLowerCase();
-
-  const encontrado = listaSegura.find((c) => {
-    const dbNombre = String(c.nombres || '').trim().toLowerCase();
-    const dbCorreo = String(c.correo || '').trim().toLowerCase();
-    const dbDni = String(c.dni || '').trim();
-
-    if (dniObjetivo && dbDni === dniObjetivo) return true;
-    if (!esAdmin && correoNorm && dbCorreo === correoNorm) return true;
-    if (nombreNorm && dbNombre === nombreNorm) return true;
-    return false;
-  });
-
-  if (encontrado?.idcliente) {
-    return Number(encontrado.idcliente);
+  if (dniObjetivo) {
+    const porDni = listaSegura.find((c) => String(c.dni || '').trim() === dniObjetivo);
+    if (porDni && obtenerIdCliente(porDni) > 0) return obtenerIdCliente(porDni);
   }
 
-  const dniGenerado =
-    dniObjetivo && dniObjetivo.length <= 8
-      ? dniObjetivo
-      : String(Math.floor(10000000 + Math.random() * 89999999));
+  if (!esAdmin && correoObjetivo) {
+    const porCorreo = listaSegura.find(
+      (c) => String(c.correo || '').trim().toLowerCase() === correoObjetivo
+    );
+    if (porCorreo && obtenerIdCliente(porCorreo) > 0) return obtenerIdCliente(porCorreo);
+  }
 
-  const resCrear = await fetch(API_CLIENTES, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Accept: 'application/json'
-    },
-    body: JSON.stringify({
-      dni: dniGenerado,
-      nombres: nombreObjetivo,
-      telefono: telefonoObjetivo.slice(0, 20),
-      correo: correoObjetivo.slice(0, 100),
-      estadocliente: 1
-    })
-  });
+  const nombreNorm = nombreObjetivo.toLowerCase();
+  if (!nombreNorm) {
+    throw new Error('Ingrese el nombre del cliente registrado.');
+  }
 
-  const dataCrear = await resCrear.json();
-  if (!resCrear.ok) {
+  const coincidenciasExactas = listaSegura.filter(
+    (c) => String(c.nombres || c.nombre || '').trim().toLowerCase() === nombreNorm
+  );
+
+  if (coincidenciasExactas.length === 1 && obtenerIdCliente(coincidenciasExactas[0]) > 0) {
+    return obtenerIdCliente(coincidenciasExactas[0]);
+  }
+
+  if (coincidenciasExactas.length > 1) {
     throw new Error(
-      dataCrear?.mensaje || 'No se pudo registrar automáticamente el perfil de cliente.'
+      'Existen varios clientes con ese mismo nombre. Verifique el registro en Control de clientes.'
     );
   }
 
-  const nuevoId =
-    dataCrear?.idcliente ??
-    dataCrear?.data?.idcliente ??
-    dataCrear?.cliente?.idcliente ??
-    dataCrear?.id ??
-    null;
-
-  if (nuevoId) {
-    return Number(nuevoId);
-  }
-
-  const resRecarga = await fetch(API_CLIENTES, { headers: { Accept: 'application/json' } });
-  const listaRecargada = await resRecarga.json();
-  const arrayRecargado = Array.isArray(listaRecargada)
-    ? listaRecargada
-    : listaRecargada?.data || [];
-
-  const creado = arrayRecargado.find(
-    (c) =>
-      String(c.dni || '') === dniGenerado ||
-      String(c.nombres || '').trim().toLowerCase() === nombreNorm
+  throw new Error(
+    'El cliente no está registrado. Un cliente nuevo debe ser registrado primero por el administrador en Control de clientes.'
   );
-
-  if (!creado?.idcliente) {
-    throw new Error('El cliente se creó, pero no se pudo obtener su ID de cliente.');
-  }
-
-  return Number(creado.idcliente);
 };
 
 export default function Reservations({
@@ -216,46 +190,116 @@ export default function Reservations({
     duracionHoras
   );
 
-  const exitTime = calcularHoraSalida(
-    time,
-    horarioConfig.apertura,
-    horarioConfig.cierre,
-    duracionHoras
-  );
+  const exitTime = calcularHoraSalida(time, horarioConfig.cierre, duracionHoras);
 
-  const cargarMesas = async () => {
-    setLoadingMesas(true);
-    try {
-      const res = await fetch(API_MESAS);
-      if (!res.ok) return;
-      const data = await res.json();
-      if (!Array.isArray(data)) return;
-
-      const mapeadas = data.map((m) => ({
-        id: m.nombremessa || m.idmesa,
-        mesaId: m.idmesa,
-        capacity: Number(m.cantidadsillas ?? 4),
-        status: estadoUsoATexto(m.estadouso)
+  const normalizarReservasLista = (rawReservas, rawProps = []) => {
+    const desdeApi = (Array.isArray(rawReservas) ? rawReservas : [])
+      .filter((r) => esReservaConfirmadaActiva(r))
+      .map((r) => ({
+        idreserva: r.idreserva ?? r.id,
+        mesaId: Number(r.mesa ?? r.mesaId ?? 0),
+        fecha: String(r.fechareserva || r.date || '').slice(0, 10),
+        horaInicio: normalizarHora(r.horainicio || r.startTime || r.time, ''),
+        horaFin: normalizarHora(r.horafin || r.endTime || r.horainicio || r.time, ''),
+        ini: aMinutos(normalizarHora(r.horainicio || r.startTime || r.time, '00:00')),
+        fin: aMinutos(normalizarHora(r.horafin || r.endTime || r.horainicio || r.time, '00:00'))
       }));
 
-      setMesasDisponibles(mapeadas);
-    } catch {
-      // Si falla la red, mantiene la prop tables recibida
-    } finally {
-      setLoadingMesas(false);
-    }
+    const desdeProps = Array.isArray(rawProps)
+      ? rawProps
+          .filter((r) => esReservaConfirmadaActiva(r))
+          .map((r) => ({
+            idreserva: r.idreserva ?? r.id,
+            mesaId: Number(r.mesaId ?? r.mesa ?? 0),
+            fecha: String(r.fechareserva || r.date || '').slice(0, 10),
+            horaInicio: normalizarHora(r.horainicio || r.startTime || r.time, ''),
+            horaFin: normalizarHora(r.horafin || r.endTime || r.horainicio || r.time, ''),
+            ini: aMinutos(normalizarHora(r.horainicio || r.startTime || r.time, '00:00')),
+            fin: aMinutos(normalizarHora(r.horafin || r.endTime || r.horainicio || r.time, '00:00'))
+          }))
+      : [];
+
+    const idsVistos = new Set();
+    return [...desdeApi, ...desdeProps].filter((item) => {
+      if (item.idreserva != null) {
+        if (idsVistos.has(String(item.idreserva))) return false;
+        idsVistos.add(String(item.idreserva));
+      }
+      return true;
+    });
   };
 
-  const cargarReservas = async () => {
+  // Libera automáticamente en MySQL (estadouso=1) las mesas en estado 3 cuya reserva ya venció
+  const sincronizarMesasYReservas = async () => {
+    setLoadingMesas(true);
     try {
-      const res = await fetch(API_RESERVAS);
-      if (!res.ok) return;
-      const data = await res.json();
-      if (Array.isArray(data)) {
-        setReservasRegistradas(data);
+      const [resMesas, resReservas] = await Promise.all([
+        fetch(API_MESAS, { headers: { Accept: 'application/json' } }),
+        fetch(API_RESERVAS, { headers: { Accept: 'application/json' } })
+      ]);
+
+      let arregloReservas = [];
+      if (resReservas.ok) {
+        const dataRes = await resReservas.json();
+        arregloReservas = Array.isArray(dataRes)
+          ? dataRes
+          : Array.isArray(dataRes?.data)
+          ? dataRes.data
+          : [];
+        setReservasRegistradas(arregloReservas);
+      }
+
+      if (!resMesas.ok) return;
+      const dataMesas = await resMesas.json();
+      const arregloMesas = Array.isArray(dataMesas)
+        ? dataMesas
+        : Array.isArray(dataMesas?.data)
+        ? dataMesas.data
+        : [];
+
+      const vigentes = normalizarReservasLista(arregloReservas, existingReservations);
+      const mesasVencidasALiberar = [];
+
+      const mapeadas = arregloMesas.map((m) => {
+        const mesaIdNum = Number(m.idmesa);
+        let estadoUsoNum = Number(m.estadouso ?? 1);
+        const tieneReservaVigente = vigentes.some((r) => r.mesaId === mesaIdNum);
+
+        // Si en BD figura Reservada (3) pero todas sus reservas ya vencieron, se libera a Disponible (1)
+        if (estadoUsoNum === 3 && !tieneReservaVigente) {
+          estadoUsoNum = 1;
+          mesasVencidasALiberar.push(mesaIdNum);
+        }
+
+        return {
+          id: m.nombremessa ?? m.nombremesa ?? m.idmesa,
+          mesaId: mesaIdNum,
+          capacity: Number(m.cantidadsillas ?? 4),
+          estadouso: estadoUsoNum,
+          estadoBD: estadoUsoATexto(estadoUsoNum)
+        };
+      });
+
+      setMesasDisponibles(mapeadas);
+
+      if (mesasVencidasALiberar.length > 0) {
+        await Promise.all(
+          mesasVencidasALiberar.map((idMesa) =>
+            fetch(`${API_MESAS}/${idMesa}`, {
+              method: 'PUT',
+              headers: {
+                'Content-Type': 'application/json',
+                Accept: 'application/json'
+              },
+              body: JSON.stringify({ estadouso: 1 })
+            }).catch(() => {})
+          )
+        );
       }
     } catch {
-      // Si falla la red, usa existingReservations como respaldo
+      // Mantiene prop tables si falla la red
+    } finally {
+      setLoadingMesas(false);
     }
   };
 
@@ -264,31 +308,37 @@ export default function Reservations({
 
     const fetchHorario = async () => {
       try {
-        const res = await fetch(API_HORARIOS);
+        const res = await fetch(API_HORARIOS, {
+          headers: { Accept: 'application/json' }
+        });
         if (!res.ok) return;
         const data = await res.json();
         if (!active) return;
 
-        const registro = Array.isArray(data) ? data[0] : data;
+        const registro = Array.isArray(data) ? data[0] : data?.data?.[0] ?? data;
         if (!registro) return;
 
         setHorarioConfig({
           apertura: normalizarHora(registro.apertura, HORARIO_DEFECTO.apertura),
-          // Mantiene el cierre nocturno a las 02:00 AM del día siguiente
           cierre: HORARIO_DEFECTO.cierre,
           findesemana: Number(registro.findesemana ?? HORARIO_DEFECTO.findesemana)
         });
       } catch {
-        // Mantiene HORARIO_DEFECTO si falla la conexión
+        // Mantiene HORARIO_DEFECTO
       }
     };
 
     fetchHorario();
-    cargarMesas();
-    cargarReservas();
+    sincronizarMesasYReservas();
+
+    // Revisa cada 30 segundos si alguna reserva venció para liberar la mesa automáticamente
+    const intervalo = setInterval(() => {
+      sincronizarMesasYReservas();
+    }, 30000);
 
     return () => {
       active = false;
+      clearInterval(intervalo);
     };
   }, []);
 
@@ -297,27 +347,34 @@ export default function Reservations({
 
     const fetchPlatos = async () => {
       try {
-        const res = await fetch(API_PLATOS);
+        const res = await fetch(API_PLATOS, {
+          headers: { Accept: 'application/json' }
+        });
         if (!res.ok) return;
-        const data = await res.json();
-        if (!active || !Array.isArray(data)) return;
+        const raw = await res.json();
+        if (!active) return;
 
-        const lista = data
-          .filter((p) => Number(p.estadoplato ?? 1) === 1)
+        const arregloPlatos = Array.isArray(raw)
+          ? raw
+          : Array.isArray(raw?.data)
+          ? raw.data
+          : [];
+
+        const lista = arregloPlatos
+          .filter((p) => Number(p.estadoplato ?? p.estado ?? 1) === 1)
           .map((p) => ({
-            id: p.idplato,
-            nombre: p.nombreplato,
-            precio: p.precio
+            id: p.idplato ?? p.id,
+            nombre: p.nombreplato ?? p.nombre ?? 'Plato sin nombre',
+            precio: p.precio ?? p.preciounitario ?? null
           }));
 
         setPlatosMenu(lista);
       } catch {
-        // Si falla la red, no rompe el selector
+        // Mantiene lista vacía
       }
     };
 
     fetchPlatos();
-
     return () => {
       active = false;
     };
@@ -343,60 +400,25 @@ export default function Reservations({
       nuevasHoras
     );
 
-    if (
-      time &&
-      aMinutosTurno(time, horarioConfig.apertura) >
-        aMinutosTurno(nuevoMaximo, horarioConfig.apertura)
-    ) {
+    if (time && aMinutos(time) > aMinutos(nuevoMaximo)) {
       alert(
         `Con una duración de ${nuevasHoras} ${
           nuevasHoras === 1 ? 'hora' : 'horas'
-        }, la última hora de ingreso es ${nuevoMaximo} (cierre a las ${horarioConfig.cierre} del día siguiente).`
+        }, la última hora de ingreso es ${nuevoMaximo} (cierre a las ${horarioConfig.cierre}).`
       );
       setTime('');
     }
   };
 
+  const obtenerReservasConfirmadasVigentes = () => {
+    return normalizarReservasLista(reservasRegistradas, existingReservations);
+  };
+
   const hayCruceHorario = (idMesaNum, fechaSel, horaIniStr, horaFinStr) => {
-    const inicioNuevo = aMinutosTurno(
-      normalizarHora(horaIniStr, '00:00'),
-      horarioConfig.apertura
-    );
-    const finNuevo = aMinutosTurno(
-      normalizarHora(horaFinStr, '00:00'),
-      horarioConfig.apertura
-    );
+    const inicioNuevo = aMinutos(normalizarHora(horaIniStr, '00:00'));
+    const finNuevo = aMinutos(normalizarHora(horaFinStr, '00:00'));
 
-    const todas = [
-      ...reservasRegistradas.map((r) => ({
-        mesaId: Number(r.mesa),
-        fecha: String(r.fechareserva || '').slice(0, 10),
-        ini: aMinutosTurno(
-          normalizarHora(r.horainicio, '00:00'),
-          horarioConfig.apertura
-        ),
-        fin: aMinutosTurno(
-          normalizarHora(r.horafin || r.horainicio, '00:00'),
-          horarioConfig.apertura
-        )
-      })),
-      ...(Array.isArray(existingReservations)
-        ? existingReservations.map((r) => ({
-            mesaId: Number(r.mesaId ?? r.mesa ?? 0),
-            fecha: String(r.fechareserva || r.date || '').slice(0, 10),
-            ini: aMinutosTurno(
-              normalizarHora(r.horainicio || r.startTime || r.time, '00:00'),
-              horarioConfig.apertura
-            ),
-            fin: aMinutosTurno(
-              normalizarHora(r.horafin || r.endTime || r.time, '00:00'),
-              horarioConfig.apertura
-            )
-          }))
-        : [])
-    ];
-
-    return todas.some(
+    return obtenerReservasConfirmadasVigentes().some(
       (item) =>
         item.mesaId === idMesaNum &&
         item.fecha === fechaSel &&
@@ -405,7 +427,34 @@ export default function Reservations({
     );
   };
 
-  // Prepara la reserva pendiente y pasa a pago SIN guardar en BD ni bloquear la mesa aún
+  // Libera automáticamente si ya venció su hora; mantiene Reservada si sigue vigente
+  const evaluarEstadoMesa = (mesaObj, reservasVigentesGlobales) => {
+    const idMesaNum = Number(mesaObj?.mesaId ?? mesaObj?.id);
+    const estadoUsoNum = Number(mesaObj?.estadouso ?? 1);
+    const reservasVigentesMesa = reservasVigentesGlobales.filter(
+      (r) => r.mesaId === idMesaNum
+    );
+    const tieneFechaYHora = Boolean(date && time && exitTime);
+    const ocupadaEnHorario = tieneFechaYHora
+      ? hayCruceHorario(idMesaNum, date, time, exitTime)
+      : false;
+
+    let estadoActual = 'Disponible';
+    if (estadoUsoNum === 0) {
+      estadoActual = 'Mantenimiento';
+    } else if (estadoUsoNum === 2) {
+      estadoActual = 'Ocupada';
+    } else if (ocupadaEnHorario || reservasVigentesMesa.length > 0) {
+      estadoActual = 'Reservada';
+    }
+
+    return {
+      estadoActual,
+      esSeleccionable: estadoActual === 'Disponible',
+      reservasVigentesMesa
+    };
+  };
+
   const handleSubmit = async (e) => {
     e.preventDefault();
 
@@ -430,13 +479,13 @@ export default function Reservations({
       return;
     }
 
-    const entradaCont = aMinutosTurno(time, horarioConfig.apertura);
-    const aperturaCont = aMinutos(horarioConfig.apertura);
-    const maxEntradaCont = aMinutosTurno(maxHoraEntrada, horarioConfig.apertura);
+    const entradaMin = aMinutos(time);
+    const aperturaMin = aMinutos(horarioConfig.apertura);
+    const maxEntradaMin = aMinutos(maxHoraEntrada);
 
-    if (entradaCont < aperturaCont || entradaCont > maxEntradaCont) {
+    if (entradaMin < aperturaMin || entradaMin > maxEntradaMin) {
       alert(
-        `El horario de atención es de ${horarioConfig.apertura} a ${horarioConfig.cierre} (día siguiente). Para ${duracionHoras} ${
+        `El horario de atención es de ${horarioConfig.apertura} a ${horarioConfig.cierre}. Para ${duracionHoras} ${
           duracionHoras === 1 ? 'hora' : 'horas'
         }, el último ingreso es a las ${maxHoraEntrada}.`
       );
@@ -448,9 +497,23 @@ export default function Reservations({
     );
     const idMesaNumerico = Number(mesaSeleccionadaObj?.mesaId ?? selectedTable);
 
-    if (hayCruceHorario(idMesaNumerico, date, time, exitTime)) {
+    if (Number(mesaSeleccionadaObj?.estadouso ?? 1) === 0) {
+      alert(`La mesa ${selectedTable} se encuentra en mantenimiento.`);
+      return;
+    }
+
+    if (Number(mesaSeleccionadaObj?.estadouso ?? 1) === 2) {
+      alert(`La mesa ${selectedTable} se encuentra ocupada actualmente.`);
+      return;
+    }
+
+    const reservasVigentesActuales = obtenerReservasConfirmadasVigentes();
+    if (
+      reservasVigentesActuales.some((r) => r.mesaId === idMesaNumerico) ||
+      hayCruceHorario(idMesaNumerico, date, time, exitTime)
+    ) {
       alert(
-        `La mesa ${selectedTable} ya tiene una reserva en el rango de ${time} a ${exitTime} para la fecha ${date}.`
+        `La mesa ${selectedTable} ya tiene una reserva vigente y no está disponible.`
       );
       return;
     }
@@ -505,7 +568,6 @@ export default function Reservations({
     }
   };
 
-  // Se ejecuta solo cuando el usuario confirma el pago en PaymentSection
   const handleConfirmarPago = async (metodoPago = 'Efectivo') => {
     if (!reservaPendiente) return;
 
@@ -546,10 +608,9 @@ export default function Reservations({
         },
         body: JSON.stringify({ estadouso: 3 })
       }).catch(() => {});
-      await cargarMesas();
     }
 
-    await cargarReservas();
+    await sincronizarMesasYReservas();
 
     onAddReservation({
       id: idCreado ?? Date.now(),
@@ -589,6 +650,8 @@ export default function Reservations({
     );
   }
 
+  const reservasVigentesGlobales = obtenerReservasConfirmadasVigentes();
+
   return (
     <div className="container py-4">
       <h2 className="text-center mb-4">Reserva de Mesas</h2>
@@ -602,7 +665,7 @@ export default function Reservations({
             <div className="alert alert-light border py-2 px-3 small mb-3">
               🕒 <strong>Horario de atención:</strong> Domingo a Viernes de{' '}
               <strong>{horarioConfig.apertura}</strong> a{' '}
-              <strong>{horarioConfig.cierre} (día siguiente)</strong> (Sábados no atendemos).
+              <strong>{horarioConfig.cierre}</strong> (Sábados no atendemos).
               Último ingreso para {duracionHoras}{' '}
               {duracionHoras === 1 ? 'hora' : 'horas'}: <strong>{maxHoraEntrada}</strong>.
             </div>
@@ -726,37 +789,60 @@ export default function Reservations({
               <p className="text-muted small py-2">Cargando mesas...</p>
             ) : (
               <div className="d-flex flex-column gap-3">
-                {mesasDisponibles.map((t) => (
-                  <div
-                    key={t.mesaId ?? t.id}
-                    className={`p-3 border rounded d-flex justify-content-between align-items-center ${
-                      selectedTable === t.id ? 'border-danger bg-light' : ''
-                    }`}
-                    style={{
-                      cursor: t.status === 'Disponible' ? 'pointer' : 'not-allowed',
-                      opacity: t.status === 'Disponible' ? 1 : 0.6
-                    }}
-                    onClick={() => {
-                      if (t.status === 'Disponible') setSelectedTable(t.id);
-                    }}
-                  >
-                    <div>
-                      <strong>{t.id}</strong>
-                      <div className="small text-muted">Capacidad: {t.capacity} asientos</div>
-                    </div>
-                    <span
-                      className={`badge ${
-                        t.status === 'Disponible'
-                          ? 'bg-success'
-                          : t.status === 'Reservada'
-                          ? 'bg-warning text-dark'
-                          : 'bg-danger'
+                {mesasDisponibles.map((t) => {
+                  const {
+                    estadoActual,
+                    esSeleccionable,
+                    reservasVigentesMesa
+                  } = evaluarEstadoMesa(t, reservasVigentesGlobales);
+
+                  return (
+                    <div
+                      key={t.mesaId ?? t.id}
+                      className={`p-3 border rounded d-flex justify-content-between align-items-center ${
+                        selectedTable === t.id && esSeleccionable ? 'border-danger bg-light' : ''
                       }`}
+                      style={{
+                        cursor: esSeleccionable ? 'pointer' : 'not-allowed',
+                        opacity: esSeleccionable ? 1 : 0.65
+                      }}
+                      onClick={() => {
+                        if (esSeleccionable) {
+                          setSelectedTable(t.id);
+                        } else if (selectedTable === t.id) {
+                          setSelectedTable('');
+                        }
+                      }}
                     >
-                      {t.status}
-                    </span>
-                  </div>
-                ))}
+                      <div>
+                        <strong>{t.id}</strong>
+                        <div className="small text-muted">Capacidad: {t.capacity} asientos</div>
+                        {reservasVigentesMesa.length > 0 && (
+                          <div className="small text-warning-emphasis mt-1">
+                            {reservasVigentesMesa.map((r, idx) => (
+                              <div key={r.idreserva ?? idx}>
+                                📅 {r.fecha} ({r.horaInicio} - {r.horaFin})
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                      <span
+                        className={`badge ${
+                          estadoActual === 'Disponible'
+                            ? 'bg-success'
+                            : estadoActual === 'Reservada'
+                            ? 'bg-warning text-dark'
+                            : estadoActual === 'Ocupada'
+                            ? 'bg-secondary'
+                            : 'bg-danger'
+                        }`}
+                      >
+                        {estadoActual}
+                      </span>
+                    </div>
+                  );
+                })}
               </div>
             )}
           </div>
@@ -765,3 +851,4 @@ export default function Reservations({
     </div>
   );
 }
+

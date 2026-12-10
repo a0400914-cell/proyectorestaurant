@@ -1,21 +1,23 @@
 import React, { useEffect, useState } from 'react';
 
-const API_PLATOS = 'http://localhost/idatrestaurant2025/public/api/platos';
-const API_MESAS = 'http://localhost/idatrestaurant2025/public/api/mesas';
-const API_CLIENTES = 'http://localhost/idatrestaurant2025/public/api/clientes';
-const API_RESERVAS = 'http://localhost/idatrestaurant2025/public/api/reservas';
+const API_BASE =
+  (typeof import.meta !== 'undefined' && import.meta.env?.VITE_API_URL) ||
+  'http://localhost/idatrestaurant2025/public/api';
+
+const API_PLATOS = `${API_BASE}/platos`;
+const API_MESAS = `${API_BASE}/mesas`;
+const API_CLIENTES = `${API_BASE}/clientes`;
+const API_RESERVAS = `${API_BASE}/reservas`;
 
 const extraerMensajeErrorServidor = (data, status, fallback) => {
   const errorValidacion = data?.errors
     ? Object.values(data.errors).flat()[0]
     : null;
-
   const mensajeServidor =
     data?.mensaje ||
     data?.message ||
     data?.error ||
     errorValidacion;
-
   if (mensajeServidor) return mensajeServidor;
   if (status === 409) {
     return 'Ya existe un registro con ese dato único (por ejemplo, DNI o correo electrónico).';
@@ -64,13 +66,14 @@ export default function AdminPanel({
   const [reservaError, setReservaError] = useState(null);
   const [showReservaForm, setShowReservaForm] = useState(false);
   const [editingReservaId, setEditingReservaId] = useState(null);
+  const [editingMesaAnteriorId, setEditingMesaAnteriorId] = useState(null);
   const [resClienteId, setResClienteId] = useState('');
   const [resMesaId, setResMesaId] = useState('');
   const [resFecha, setResFecha] = useState(() => new Date().toISOString().split('T')[0]);
   const [resHoraInicio, setResHoraInicio] = useState('13:00');
   const [resHoraFin, setResHoraFin] = useState('15:00');
   const [resPersonas, setResPersonas] = useState(2);
-  const [resMotivo, setResMotivo] = useState('Almuerzo');
+  const [resConsumoPlato, setResConsumoPlato] = useState('');
   const [resTipoPago, setResTipoPago] = useState('Efectivo');
   const [resEstado, setResEstado] = useState(1);
 
@@ -117,17 +120,20 @@ export default function AdminPanel({
       const res = await fetch(API_MESAS);
       if (!res.ok) throw new Error('No se pudo cargar /api/mesas desde Laravel');
       const data = await res.json();
-      const mapeadas = data.map((m) => ({
-        id: m.idmesa,
-        codigoinventario: m.codigoinventario,
-        nombremessa: m.nombremessa,
-        descripcionmesa: m.descripcionmesa,
-        ubicacionmesa: m.ubicacionmesa,
-        capacity: Number(m.cantidadsillas ?? 4),
-        estadouso: Number(m.estadouso ?? 1),
-        estadogeneral: Number(m.estadogeneral ?? 1),
-        status: estadoUsoATexto(m.estadouso)
-      }));
+      const mapeadas = data.map((m) => {
+        const nombreMesaNormalizado = m.nombremessa ?? m.nombremesa ?? '';
+        return {
+          id: m.idmesa,
+          codigoinventario: m.codigoinventario,
+          nombremessa: nombreMesaNormalizado,
+          descripcionmesa: m.descripcionmesa,
+          ubicacionmesa: m.ubicacionmesa,
+          capacity: Number(m.cantidadsillas ?? 4),
+          estadouso: Number(m.estadouso ?? 1),
+          estadogeneral: Number(m.estadogeneral ?? 1),
+          status: estadoUsoATexto(m.estadouso)
+        };
+      });
       setMesasList(mapeadas);
       if (mapeadas.length > 0 && !resMesaId) {
         setResMesaId(String(mapeadas[0].id));
@@ -175,9 +181,11 @@ export default function AdminPanel({
     e.preventDefault();
     setMesaError(null);
     setMesaMensaje(null);
+    const nombreLimpio = mesaNombre.trim();
     const payload = {
       codigoinventario: mesaCodigo.trim(),
-      nombremessa: mesaNombre.trim(),
+      nombremessa: nombreLimpio,
+      nombremesa: nombreLimpio,
       cantidadsillas: Number(mesaSillas) || 4,
       ubicacionmesa: mesaUbicacion.trim() || 'Salón Principal',
       descripcionmesa: mesaDescripcion.trim() || 'Mesa de salón',
@@ -235,7 +243,7 @@ export default function AdminPanel({
         )
       );
     }
-    await cargarMesas();
+    const mesasActualizadas = await cargarMesas();
     const textoEstado = estadoUsoATexto(nuevoEstadoNum);
     setMesaMensaje(
       `Estado de ${nombreMesaTexto || `Mesa #${mesaId}`} actualizado a "${textoEstado}".`
@@ -243,6 +251,7 @@ export default function AdminPanel({
     if (onUpdateTableStatus) {
       onUpdateTableStatus(nombreMesaTexto || mesaId, textoEstado);
     }
+    return mesasActualizadas;
   };
 
   const handleChangeMesaStatus = async (mesa, nuevoTextoEstado) => {
@@ -407,7 +416,7 @@ export default function AdminPanel({
         horainicio: r.horainicio || '',
         horafin: r.horafin || '',
         cantidadpersonas: Number(r.cantidadpersonas ?? 2),
-        motivo: r.motivo || 'Reserva de salón',
+        consumo: r.consumo ?? r.motivo ?? '',
         tipopago: r.tipopago || 'Efectivo',
         estadoreserva: Number(r.estadoreserva ?? 1)
       }));
@@ -421,7 +430,12 @@ export default function AdminPanel({
     }
   };
 
-  const sincronizarMesaPorReservas = async (mesaIdNum, listaActualReservas, reservaIgnoradaId = null) => {
+  const sincronizarMesaPorReservas = async (
+    mesaIdNum,
+    listaActualReservas,
+    listaMesasActual = mesasList,
+    reservaIgnoradaId = null
+  ) => {
     if (!mesaIdNum) return;
     const tieneOtrasConfirmadas = listaActualReservas.some(
       (r) =>
@@ -429,7 +443,7 @@ export default function AdminPanel({
         Number(r.id) !== Number(reservaIgnoradaId) &&
         Number(r.estadoreserva ?? 1) === 1
     );
-    const mesaObj = mesasList.find((m) => Number(m.id) === Number(mesaIdNum));
+    const mesaObj = listaMesasActual.find((m) => Number(m.id) === Number(mesaIdNum));
     if (!mesaObj) return;
     if (!tieneOtrasConfirmadas && Number(mesaObj.estadouso) === 3) {
       await actualizarEstadoMesaDirecto(mesaIdNum, 1, mesaObj.nombremessa).catch(() => {});
@@ -442,13 +456,14 @@ export default function AdminPanel({
       return;
     }
     setEditingReservaId(null);
+    setEditingMesaAnteriorId(null);
     setResClienteId(clientesList.length > 0 ? String(clientesList[0].id) : '');
     setResMesaId(mesasList.length > 0 ? String(mesasList[0].id) : '');
     setResFecha(new Date().toISOString().split('T')[0]);
     setResHoraInicio('13:00');
     setResHoraFin('15:00');
     setResPersonas(2);
-    setResMotivo('Almuerzo');
+    setResConsumoPlato('');
     setResTipoPago('Efectivo');
     setResEstado(1);
     setReservaError(null);
@@ -456,14 +471,16 @@ export default function AdminPanel({
   };
 
   const handleStartEditReserva = (reserva) => {
+    const mesaOriginal = Number(reserva.mesaId || 0) || null;
     setEditingReservaId(reserva.id);
+    setEditingMesaAnteriorId(mesaOriginal);
     setResClienteId(String(reserva.clienteId || ''));
     setResMesaId(String(reserva.mesaId || ''));
     setResFecha(reserva.fechareserva || new Date().toISOString().split('T')[0]);
     setResHoraInicio(reserva.horainicio || '13:00');
     setResHoraFin(reserva.horafin || '15:00');
     setResPersonas(Number(reserva.cantidadpersonas) || 2);
-    setResMotivo(reserva.motivo || 'Reserva de salón');
+    setResConsumoPlato(reserva.consumo ?? reserva.motivo ?? '');
     setResTipoPago(reserva.tipopago || 'Efectivo');
     setResEstado(Number(reserva.estadoreserva ?? 1));
     setReservaError(null);
@@ -473,14 +490,18 @@ export default function AdminPanel({
   const handleReservaSubmit = async (e) => {
     e.preventDefault();
     setReservaError(null);
+    const consumoLimpio = (resConsumoPlato || 'Reserva de salón').slice(0, 200).trim();
+    const nuevaMesaId = Number(resMesaId);
+    const mesaAnteriorId = Number(editingMesaAnteriorId || 0) || null;
     const payload = {
       cliente: Number(resClienteId),
-      mesa: Number(resMesaId),
+      mesa: nuevaMesaId,
       fechareserva: resFecha,
       horainicio: resHoraInicio.trim(),
       horafin: (resHoraFin || resHoraInicio).trim(),
       cantidadpersonas: Number(resPersonas) || 2,
-      motivo: (resMotivo || 'Reserva de salón').trim(),
+      consumo: consumoLimpio,
+      motivo: consumoLimpio,
       tipopago: (resTipoPago || 'Efectivo').trim(),
       estadoreserva: Number(resEstado)
     };
@@ -505,20 +526,39 @@ export default function AdminPanel({
           )
         );
       }
-      const reservasActualizadas = await cargarReservas();
+      const [reservasActualizadas, mesasFrescas] = await Promise.all([
+        cargarReservas(),
+        cargarMesas()
+      ]);
+
+      if (mesaAnteriorId && mesaAnteriorId !== nuevaMesaId) {
+        await sincronizarMesaPorReservas(
+          mesaAnteriorId,
+          reservasActualizadas,
+          mesasFrescas,
+          editingReservaId
+        );
+      }
+
       if (payload.estadoreserva === 1) {
-        const mesaObj = mesasList.find((m) => Number(m.id) === Number(payload.mesa));
+        const mesaObj = mesasFrescas.find((m) => Number(m.id) === nuevaMesaId);
         if (mesaObj && Number(mesaObj.estadouso) === 1) {
-          await actualizarEstadoMesaDirecto(payload.mesa, 3, mesaObj.nombremessa).catch(() => {});
+          await actualizarEstadoMesaDirecto(nuevaMesaId, 3, mesaObj.nombremessa).catch(() => {});
         }
       } else {
-        await sincronizarMesaPorReservas(payload.mesa, reservasActualizadas);
+        await sincronizarMesaPorReservas(
+          nuevaMesaId,
+          reservasActualizadas,
+          mesasFrescas,
+          editingReservaId
+        );
       }
       if (onUpdateReservation && editingReservaId) {
         onUpdateReservation(editingReservaId, payload);
       }
       setShowReservaForm(false);
       setEditingReservaId(null);
+      setEditingMesaAnteriorId(null);
     } catch (err) {
       setReservaError(err.message);
     }
@@ -538,8 +578,11 @@ export default function AdminPanel({
           extraerMensajeErrorServidor(data, res.status, 'No se pudo eliminar la reserva')
         );
       }
-      const reservasActualizadas = await cargarReservas();
-      await sincronizarMesaPorReservas(mesaId, reservasActualizadas, id);
+      const [reservasActualizadas, mesasFrescas] = await Promise.all([
+        cargarReservas(),
+        cargarMesas()
+      ]);
+      await sincronizarMesaPorReservas(mesaId, reservasActualizadas, mesasFrescas, id);
       if (onDeleteReservation) {
         onDeleteReservation(id, mesaId);
       }
@@ -1071,15 +1114,23 @@ export default function AdminPanel({
                         </select>
                       </div>
                       <div className="col-12">
-                        <label className="form-label small fw-bold mb-1">Motivo</label>
-                        <input
-                          type="text"
-                          maxLength={200}
-                          className="form-control form-control-sm"
-                          value={resMotivo}
-                          onChange={(e) => setResMotivo(e.target.value)}
-                          placeholder="Cumpleaños, almuerzo ejecutivo..."
-                        />
+                        <label className="form-label small fw-bold mb-1">Consumo Plato</label>
+                        <select
+                          className="form-select form-select-sm"
+                          value={resConsumoPlato}
+                          onChange={(e) => setResConsumoPlato(e.target.value)}
+                        >
+                          <option value="">Selecciona un plato...</option>
+                          {resConsumoPlato &&
+                            !dishes.some((d) => d.name === resConsumoPlato) && (
+                              <option value={resConsumoPlato}>{resConsumoPlato}</option>
+                            )}
+                          {dishes.map((d) => (
+                            <option key={d.id} value={d.name}>
+                              {d.name}
+                            </option>
+                          ))}
+                        </select>
                       </div>
                     </div>
                     <div className="d-flex justify-content-end gap-2 mt-3">
@@ -1089,6 +1140,7 @@ export default function AdminPanel({
                         onClick={() => {
                           setShowReservaForm(false);
                           setEditingReservaId(null);
+                          setEditingMesaAnteriorId(null);
                         }}
                       >
                         Cancelar
@@ -1109,7 +1161,7 @@ export default function AdminPanel({
                           <th className="text-nowrap">Cliente</th>
                           <th translate="no" className="notranslate text-nowrap">Mesa</th>
                           <th className="text-nowrap">Fecha / Hora</th>
-                          <th>Motivo / Pax</th>
+                          <th>Consumo Plato / Pax</th>
                           <th className="text-nowrap">Estado</th>
                           <th className="text-nowrap">Acciones</th>
                         </tr>
@@ -1129,8 +1181,8 @@ export default function AdminPanel({
                               <div>{res.fechareserva || res.date}</div>
                               <div>{res.horainicio || res.time}</div>
                             </td>
-                            <td className="text-primary fw-bold" style={{ minWidth: '170px' }}>
-                              {res.motivo || res.dish} ({res.cantidadpersonas || 2} pax)
+                            <td className="text-primary fw-bold" style={{ minWidth: '155px' }}>
+                              {(res.consumo ?? res.motivo ?? res.dish) || 'Sin plato'} ({res.cantidadpersonas || 2} pax)
                             </td>
                             <td className="text-nowrap">
                               <span className={`badge px-2 py-1 ${Number(res.estadoreserva ?? 1) === 1 ? 'bg-success' : 'bg-secondary'}`}>
@@ -1466,3 +1518,4 @@ export default function AdminPanel({
     </div>
   );
 }
+
