@@ -9,7 +9,7 @@ const API_CLIENTES = 'http://localhost/idatrestaurant2025/public/api/clientes';
 
 const HORARIO_DEFECTO = {
   apertura: '08:00',
-  cierre: '22:00',
+  cierre: '02:00', // 02:00 AM del día siguiente
   findesemana: 0
 };
 
@@ -24,10 +24,17 @@ const aMinutos = (horaStr) => {
   return h * 60 + m;
 };
 
+// Convierte una hora a línea continua considerando que la madrugada (00:00 - apertura) pertenece al mismo turno nocturno
+const aMinutosTurno = (horaStr, aperturaStr = '08:00') => {
+  const min = aMinutos(horaStr);
+  const minAp = aMinutos(aperturaStr);
+  return min < minAp ? min + 24 * 60 : min;
+};
+
 const deMinutosAHora = (totalMinutos) => {
-  const minutosSeguros = Math.max(0, totalMinutos);
-  const hh = String(Math.floor(minutosSeguros / 60)).padStart(2, '0');
-  const mm = String(minutosSeguros % 60).padStart(2, '0');
+  const minutosDia = ((totalMinutos % (24 * 60)) + 24 * 60) % (24 * 60);
+  const hh = String(Math.floor(minutosDia / 60)).padStart(2, '0');
+  const mm = String(minutosDia % 60).padStart(2, '0');
   return `${hh}:${mm}`;
 };
 
@@ -45,18 +52,19 @@ const esSabado = (fechaStr) => {
   return new Date(y, m - 1, d).getDay() === 6;
 };
 
-const calcularHoraSalida = (horaEntrada, horaCierre, horasExtra = 2) => {
+const calcularHoraSalida = (horaEntrada, horaApertura, horaCierre, horasExtra = 2) => {
   if (!horaEntrada || !horaEntrada.includes(':')) return '';
-  const totalMinutos = aMinutos(horaEntrada) + horasExtra * 60;
-  const maxMinutos = aMinutos(horaCierre || '22:00');
-  return deMinutosAHora(Math.min(totalMinutos, maxMinutos));
+  const inicioCont = aMinutosTurno(horaEntrada, horaApertura || '08:00');
+  const cierreCont = aMinutosTurno(horaCierre || '02:00', horaApertura || '08:00');
+  const totalMinutos = inicioCont + horasExtra * 60;
+  return deMinutosAHora(Math.min(totalMinutos, cierreCont));
 };
 
-// Exige al menos la duración elegida (y mínimo 2 horas antes del cierre para no aceptar reservas a las 21:00)
+// Calcula la última hora de ingreso permitida antes del cierre (02:00 AM del día siguiente)
 const calcularMaxHoraEntrada = (horaApertura, horaCierre, duracionHoras = 2) => {
   const minApertura = aMinutos(horaApertura || '08:00');
-  const maxCierre = aMinutos(horaCierre || '22:00');
-  const margenMinutos = Math.max(duracionHoras, 2) * 60;
+  const maxCierre = aMinutosTurno(horaCierre || '02:00', horaApertura || '08:00');
+  const margenMinutos = Math.max(duracionHoras, 1) * 60;
   const limite = Math.max(minApertura, maxCierre - margenMinutos);
   return deMinutosAHora(limite);
 };
@@ -210,6 +218,7 @@ export default function Reservations({
 
   const exitTime = calcularHoraSalida(
     time,
+    horarioConfig.apertura,
     horarioConfig.cierre,
     duracionHoras
   );
@@ -265,7 +274,8 @@ export default function Reservations({
 
         setHorarioConfig({
           apertura: normalizarHora(registro.apertura, HORARIO_DEFECTO.apertura),
-          cierre: normalizarHora(registro.cierre, HORARIO_DEFECTO.cierre),
+          // Mantiene el cierre nocturno a las 02:00 AM del día siguiente
+          cierre: HORARIO_DEFECTO.cierre,
           findesemana: Number(registro.findesemana ?? HORARIO_DEFECTO.findesemana)
         });
       } catch {
@@ -333,33 +343,55 @@ export default function Reservations({
       nuevasHoras
     );
 
-    if (time && aMinutos(time) > aMinutos(nuevoMaximo)) {
+    if (
+      time &&
+      aMinutosTurno(time, horarioConfig.apertura) >
+        aMinutosTurno(nuevoMaximo, horarioConfig.apertura)
+    ) {
       alert(
         `Con una duración de ${nuevasHoras} ${
           nuevasHoras === 1 ? 'hora' : 'horas'
-        }, la última hora de ingreso es ${nuevoMaximo} (cierre a las ${horarioConfig.cierre}).`
+        }, la última hora de ingreso es ${nuevoMaximo} (cierre a las ${horarioConfig.cierre} del día siguiente).`
       );
       setTime('');
     }
   };
 
   const hayCruceHorario = (idMesaNum, fechaSel, horaIniStr, horaFinStr) => {
-    const inicioNuevo = aMinutos(normalizarHora(horaIniStr, '00:00'));
-    const finNuevo = aMinutos(normalizarHora(horaFinStr, '00:00'));
+    const inicioNuevo = aMinutosTurno(
+      normalizarHora(horaIniStr, '00:00'),
+      horarioConfig.apertura
+    );
+    const finNuevo = aMinutosTurno(
+      normalizarHora(horaFinStr, '00:00'),
+      horarioConfig.apertura
+    );
 
     const todas = [
       ...reservasRegistradas.map((r) => ({
         mesaId: Number(r.mesa),
         fecha: String(r.fechareserva || '').slice(0, 10),
-        ini: aMinutos(normalizarHora(r.horainicio, '00:00')),
-        fin: aMinutos(normalizarHora(r.horafin || r.horainicio, '00:00'))
+        ini: aMinutosTurno(
+          normalizarHora(r.horainicio, '00:00'),
+          horarioConfig.apertura
+        ),
+        fin: aMinutosTurno(
+          normalizarHora(r.horafin || r.horainicio, '00:00'),
+          horarioConfig.apertura
+        )
       })),
       ...(Array.isArray(existingReservations)
         ? existingReservations.map((r) => ({
             mesaId: Number(r.mesaId ?? r.mesa ?? 0),
             fecha: String(r.fechareserva || r.date || '').slice(0, 10),
-            ini: aMinutos(normalizarHora(r.horainicio || r.startTime || r.time, '00:00')),
-            fin: aMinutos(normalizarHora(r.horafin || r.endTime || r.time, '00:00'))
+            ini: aMinutosTurno(
+              normalizarHora(r.horainicio || r.startTime || r.time, '00:00'),
+              horarioConfig.apertura
+            ),
+            fin: aMinutosTurno(
+              normalizarHora(r.horafin || r.endTime || r.time, '00:00'),
+              horarioConfig.apertura
+            )
           }))
         : [])
     ];
@@ -398,16 +430,15 @@ export default function Reservations({
       return;
     }
 
-    if (aMinutos(time) < aMinutos(horarioConfig.apertura)) {
-      alert(`Abrimos a las ${horarioConfig.apertura}. Por favor elija una hora posterior.`);
-      return;
-    }
+    const entradaCont = aMinutosTurno(time, horarioConfig.apertura);
+    const aperturaCont = aMinutos(horarioConfig.apertura);
+    const maxEntradaCont = aMinutosTurno(maxHoraEntrada, horarioConfig.apertura);
 
-    if (aMinutos(time) > aMinutos(maxHoraEntrada)) {
+    if (entradaCont < aperturaCont || entradaCont > maxEntradaCont) {
       alert(
-        `No se aceptan reservas después de las ${maxHoraEntrada} para ${duracionHoras} ${
+        `El horario de atención es de ${horarioConfig.apertura} a ${horarioConfig.cierre} (día siguiente). Para ${duracionHoras} ${
           duracionHoras === 1 ? 'hora' : 'horas'
-        }, ya que cerramos a las ${horarioConfig.cierre}.`
+        }, el último ingreso es a las ${maxHoraEntrada}.`
       );
       return;
     }
@@ -570,8 +601,9 @@ export default function Reservations({
 
             <div className="alert alert-light border py-2 px-3 small mb-3">
               🕒 <strong>Horario de atención:</strong> Domingo a Viernes de{' '}
-              <strong>{horarioConfig.apertura}</strong> a <strong>{horarioConfig.cierre}</strong>{' '}
-              (Sábados no atendemos). Último ingreso para {duracionHoras}{' '}
+              <strong>{horarioConfig.apertura}</strong> a{' '}
+              <strong>{horarioConfig.cierre} (día siguiente)</strong> (Sábados no atendemos).
+              Último ingreso para {duracionHoras}{' '}
               {duracionHoras === 1 ? 'hora' : 'horas'}: <strong>{maxHoraEntrada}</strong>.
             </div>
 
@@ -627,8 +659,6 @@ export default function Reservations({
                   <input
                     type="time"
                     className="form-control"
-                    min={horarioConfig.apertura}
-                    max={maxHoraEntrada}
                     value={time}
                     onChange={(e) => setTime(e.target.value)}
                     required
